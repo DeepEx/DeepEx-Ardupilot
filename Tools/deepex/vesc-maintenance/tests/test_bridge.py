@@ -7,7 +7,8 @@ a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)   # a: bridge si
 
 class FakeVesc:
     """VESC controller ids 1..6 on the fake bus: answers PING, FW_VERSION, echoes big packets."""
-    def __init__(self, sock): self.s = sock; self.re = {i: vb.CanReassembler(i) for i in range(1, 7)}; self.inject_rpm = False
+    def __init__(self, sock, ids=range(1, 7)): self.s = sock; self.set_ids(ids); self.inject_rpm = False
+    def set_ids(self, ids): self.re = {i: vb.CanReassembler(i) for i in ids}
     def send(self, eid, data): self.s.send(vb.CAN_FRAME.pack(eid | vb.CAN_EFF_FLAG, len(data), data.ljust(8, b'\0')))
     def run(self):
         while True:

@@ -5,6 +5,8 @@ Web page (BlueOS sidebar) with two actions:
   * Maintenance ON  - refuses if the vehicle is armed; stops the autopilot through the BlueOS
                       autopilot manager; starts the VESC Tool TCP <-> can0 bridge.
   * Maintenance OFF - stops the bridge; starts the autopilot again.
+Default VESC Tool target: automatic (configured id if present, else the lowest id on the bus)
+or pinned from the page (POST api/target {"id": n} or {"id": null} for automatic).
 Status shows armed state, autopilot heartbeat, bridge state, motor-command activity on can0
 and the VESC Tool client.
 
@@ -27,7 +29,7 @@ CFG = types.SimpleNamespace(iface=os.environ.get('VESC_IFACE', 'can0'),
                             target=int(os.environ.get('VESC_TARGET', '1')),
                             bridge_id=int(os.environ.get('VESC_BRIDGE_ID', '120')),
                             quiet_s=float(os.environ.get('VESC_QUIET_S', '2.0')))
-VERSION = '0.1.0'
+VERSION = '0.1.1'
 log = logging.getLogger('vesc-maint')
 
 
@@ -112,6 +114,16 @@ class Maintenance:
             self.message = 'maintenance OFF: bridge stopped, autopilot started'
             return True, self.message
 
+    def set_target(self, cid):
+        with self.lock:
+            if not (self.active and self.bridge):
+                return False, 'maintenance is OFF'
+            try:
+                self.bridge.set_target(cid)
+            except (ValueError, TypeError) as e:
+                return False, f'bad id: {e}'
+            return True, ('default target: automatic' if cid is None else f'default target pinned to id {int(cid)}')
+
     def status(self):
         armed, hb = vehicle_state()
         s = {'version': VERSION, 'maintenance': self.active, 'message': self.message,
@@ -139,7 +151,9 @@ code{font-size:13px}</style></head><body>
 <p>ON stops ArduSub and opens VESC Tool access to can0 (TCP <code id=port></code>). OFF closes it and restarts ArduSub.
 Motor detection from VESC Tool spins the motor: vehicle secured, propeller clear.</p>
 <div class=card><button id=on>Maintenance ON</button><button id=off>Maintenance OFF</button><div id=msg style="margin-top:10px"></div></div>
-<div class=card><table id=t></table></div>
+<div class=card><table id=t></table>
+<div style="margin-top:10px">Target id <input id=tid type=number min=0 max=253 style="width:5em;font:inherit">
+<button id=pin>Pin</button><button id=auto>Automatic</button></div></div>
 <script>
 const $=s=>document.querySelector(s);
 function row(k,v,c){return `<tr><td>${k}</td><td class="${c||''}">${v}</td></tr>`}
@@ -148,9 +162,12 @@ async function refresh(){try{const s=await (await fetch('api/status')).json();$(
  h+=row('Autopilot heartbeat',s.autopilot_heartbeat?'present':'absent',s.autopilot_heartbeat?'ok':(s.maintenance?'':'bad'));
  h+=row('Armed',s.armed===null?'unknown':(s.armed?'ARMED':'disarmed'),s.armed?'bad':'');
  if(s.bridge){const b=s.bridge;h+=row('Motor commands on '+s.iface,b.bus_quiet?'none (last '+b.last_motor_cmd_age_s+' s ago)':'PRESENT',b.bus_quiet?'ok':'bad');
-  h+=row('VESC Tool client',b.client||'not connected');h+=row('Last CAN scan',b.last_ping_ids.length?b.last_ping_ids.join(', '):'-');}
- h+=row('Default target id',s.default_target);$('#t').innerHTML=h;$('#msg').textContent=s.message;}catch(e){$('#msg').textContent='status error: '+e}}
+  h+=row('VESC Tool client',b.client||'not connected');h+=row('Last CAN scan',b.last_ping_ids.length?b.last_ping_ids.join(', '):'-');
+  h+=row('VESC Tool target id',b.target+' ('+b.target_mode+')',b.target===s.default_target?'':'warn');}
+ h+=row('Configured target id',s.default_target);$('#t').innerHTML=h;$('#msg').textContent=s.message;}catch(e){$('#msg').textContent='status error: '+e}}
 async function act(on){$('#msg').textContent='working...';try{const r=await (await fetch('api/maintenance',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enable:on})})).json();$('#msg').textContent=r.message;}catch(e){$('#msg').textContent='error: '+e}refresh()}
+async function tgt(id){try{const r=await (await fetch('api/target',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:id})})).json();$('#msg').textContent=r.message;}catch(e){$('#msg').textContent='error: '+e}refresh()}
+$('#pin').onclick=()=>{const v=$('#tid').value;if(v!=='')tgt(parseInt(v,10))};$('#auto').onclick=()=>tgt(null);
 $('#on').onclick=()=>{if(confirm('Stop ArduSub and enter VESC maintenance?'))act(true)};$('#off').onclick=()=>act(false);
 refresh();setInterval(refresh,1500);
 </script></body></html>"""
@@ -180,14 +197,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = self.path.split('?')[0]
-        if p != '/api/maintenance':
+        if p not in ('/api/maintenance', '/api/target'):
             return self._send(404, {'error': 'not found'})
         try:
             n = int(self.headers.get('Content-Length', '0'))
             req = json.loads(self.rfile.read(n) or b'{}')
         except Exception:
             return self._send(400, {'ok': False, 'message': 'bad JSON'})
-        ok, msg = M.enable() if req.get('enable') else M.disable()
+        if p == '/api/target':
+            ok, msg = M.set_target(req.get('id'))
+        else:
+            ok, msg = M.enable() if req.get('enable') else M.disable()
         self._send(200 if ok else 409, {'ok': ok, 'message': msg})
 
 

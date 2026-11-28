@@ -13,6 +13,16 @@ How it works
   * COMM_FORWARD_CAN [34, id, ...] is unwrapped and sent to that id.
   * COMM_PING_CAN [62] is answered by the bridge itself (CAN PING/PONG to ids 1..253).
 
+Default target (packets VESC Tool sends without COMM_FORWARD_CAN)
+  * auto (default): when VESC Tool connects or asks COMM_FW_VERSION and the current target
+    has not answered for TARGET_SILENT_S, the bridge pings the bus and picks the configured
+    --target if present; otherwise an id that was not on the bus at the previous scan (the
+    controller just flashed, which restarted with another id), else the lowest id that
+    answers. This keeps the
+    connection usable after a firmware upload, when the VESC restarts with a default CAN id
+    (e.g. id 1 becomes 121), or when the configured controller is off.
+  * manual: set_target(id) pins the target (web page); set_target(None) returns to auto.
+
 Safety interlock (independent of process names or containers)
   * The bridge listens to can0 and refuses to forward anything while CAN_PACKET_SET_RPM
     (or any other motor command frame) is seen on the bus: ArduSub must be stopped
@@ -35,7 +45,8 @@ CAN_SET_CURRENT_REL, CAN_SET_CURRENT_BRAKE_REL, CAN_SET_CURRENT_HANDBRAKE, CAN_S
 CAN_PING, CAN_PONG = 17, 18
 MOTOR_CMDS = {CAN_SET_DUTY, CAN_SET_CURRENT, CAN_SET_CURRENT_BRAKE, CAN_SET_RPM, CAN_SET_POS,
               CAN_SET_CURRENT_REL, CAN_SET_CURRENT_BRAKE_REL, CAN_SET_CURRENT_HANDBRAKE, CAN_SET_CURRENT_HANDBRAKE_REL}
-COMM_FORWARD_CAN, COMM_PING_CAN = 34, 62
+COMM_FW_VERSION, COMM_FORWARD_CAN, COMM_PING_CAN = 0, 34, 62
+TARGET_SILENT_S = 2.0
 CAN_EFF_FLAG, CAN_EFF_MASK = 0x80000000, 0x1FFFFFFF
 CAN_FRAME = struct.Struct('=IB3x8s')
 
@@ -162,6 +173,9 @@ class Bridge:
         self.client_addr = None
         self.dec = PacketDecoder()
         self.current_target = args.target
+        self.target_manual = False
+        self.last_target_reply = 0.0
+        self.known_ids = set()
 
     # -- CAN I/O
     def can_send(self, eid, data):
@@ -202,6 +216,8 @@ class Bridge:
             if cmd == CAN_PONG and (eid & 0xFF) == self.args.bridge_id and data:
                 self.pongs.add(data[0]); continue
             res = self.reasm.handle(eid, data)
+            if res and res[0] == self.current_target:
+                self.last_target_reply = time.monotonic()
             if res and self.client:
                 sender, mode, payload = res
                 self.client.sendall(frame_packet(payload))
@@ -224,8 +240,51 @@ class Bridge:
         while time.monotonic() < t_end:
             self.handle_can(self.can_poll(0.02))
         ids = sorted(self.pongs)
+        if ids:
+            self.known_ids = set(ids)
         log.info('CAN ping: controllers %s', ids)
         return bytes([COMM_PING_CAN] + ids)
+
+    @staticmethod
+    def choose_target(configured: int, ids, previous=None):
+        """Configured id if it answered; else the lowest id new since the previous scan;
+        else the lowest id that answered; else (empty bus) the configured id."""
+        ids = sorted(ids)
+        if configured in ids or not ids:
+            return configured
+        if previous:
+            new = [i for i in ids if i not in previous]
+            if new:
+                return new[0]
+        return ids[0]
+
+    def resolve_target(self):
+        """Auto mode: ping the bus and choose the default target (see module docstring)."""
+        if self.target_manual:
+            return self.current_target
+        previous = set(self.known_ids)
+        self.ping_can()
+        new = self.choose_target(self.args.target, self.pongs, previous)
+        if new != self.current_target:
+            log.warning('default target %d -> %d (controllers on bus: %s)',
+                        self.current_target, new, sorted(self.pongs))
+        self.current_target = new
+        if new in self.pongs:
+            self.last_target_reply = time.monotonic()
+        return new
+
+    def set_target(self, cid):
+        """Pin the default target (1..253) or return to automatic selection (None)."""
+        if cid is None:
+            self.target_manual = False
+            self.last_target_reply = 0.0           # re-resolve at the next handshake
+            return
+        cid = int(cid)
+        if not 0 <= cid <= 253 or cid == self.args.bridge_id:
+            raise ValueError('bad controller id')
+        self.target_manual = True
+        self.current_target = cid
+        log.info('default target pinned to %d', cid)
 
     def handle_tcp_packet(self, p):
         if not p:
@@ -235,10 +294,14 @@ class Bridge:
         elif p[0] == COMM_FORWARD_CAN and len(p) >= 2:
             self.send_to(p[1], p[2:])
         else:
+            if (p[0] == COMM_FW_VERSION and not self.target_manual and
+                    time.monotonic() - self.last_target_reply > TARGET_SILENT_S):
+                self.resolve_target()
             self.send_to(self.current_target, p)
 
     def status(self):
         return {'bus_quiet': self.bus_quiet(),
+                'target': self.current_target, 'target_mode': 'manual' if self.target_manual else 'auto',
                 'last_motor_cmd_age_s': round(time.monotonic() - self.last_motor_cmd, 1),
                 'client': self.client_addr, 'last_ping_ids': sorted(self.pongs)}
 
