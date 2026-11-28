@@ -40,6 +40,8 @@ cl = socket.create_connection(('127.0.0.1', tport)); cl.settimeout(3); cl.sendal
 while not out: out = d.feed(cl.recv(4096))
 assert out[0] == bytes([62, 1, 2, 3, 4, 5, 6]); print('VESC Tool scan through extension OK')
 time.sleep(0.2); assert api('/api/status')[1]['bridge']['client'] == '127.0.0.1'
+c, r = api('/api/target', {'id': 4}); assert c == 200 and api('/api/status')[1]['bridge']['target'] == 4; print('target pinned via API OK')
+c, r = api('/api/target', {'id': None}); assert c == 200 and api('/api/status')[1]['bridge']['target_mode'] == 'auto'; print('target auto via API OK')
 c, r = api('/api/maintenance', {'enable': False}); assert c == 200 and state['calls'][-1].endswith('/v1.0/start'); print('OFF:', r['message'])
 assert not api('/api/status')[1]['maintenance']
 try: cl.sendall(vb.frame_packet(bytes([0]))); assert cl.recv(10) == b''

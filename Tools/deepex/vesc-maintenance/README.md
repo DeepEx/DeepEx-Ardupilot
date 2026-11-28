@@ -44,7 +44,7 @@ bridge with CAN `PING`/`PONG`. Python 3 standard library only (`socket.AF_CAN`).
 
 ## Install (BlueOS)
 
-Image: `ghcr.io/deepex/blueos-vesc-maintenance:0.1.0` (built by
+Image: `ghcr.io/deepex/blueos-vesc-maintenance:0.1.1` (built by
 `.github/workflows/deepex_vesc_maintenance.yml`, manual run or tag `vesc-maint-v*`; the GHCR package
 must be public or the Pi must be logged in).
 
@@ -55,7 +55,7 @@ BlueOS → Extensions → Installed → **+**:
 | Extension identifier | `deepex.vesc-maintenance` |
 | Extension name | `VESC Maintenance` |
 | Docker image | `ghcr.io/deepex/blueos-vesc-maintenance` |
-| Docker tag | `0.1.0` |
+| Docker tag | `0.1.1` |
 | Custom settings | `{"NetworkMode": "host", "HostConfig": {"NetworkMode": "host", "RestartPolicy": {"Name": "unless-stopped"}}}` |
 
 Host networking is required: `can0` lives in the host network namespace. The page is served on port
@@ -81,3 +81,14 @@ refusal when armed, stop/start calls, scan through the extension, client closed 
 - Bus load and timing with six controllers broadcasting status at 20/5 Hz.
 - Behaviour when the autopilot is started from another BlueOS page while maintenance is ON (expected:
   motor commands appear only when armed in CAN mode; the interlock then drops the client).
+
+## Default target (0.1.1)
+
+Packets that VESC Tool sends without CAN forwarding go to the *default target*.
+Automatic mode (default): when VESC Tool connects, or asks the firmware version and the
+current target has not answered for 2 s, the bridge scans the bus and uses the configured
+id (`VESC_TARGET`, 1) if present; otherwise an id that was not on the bus at the previous
+scan (a controller just flashed, which restarts with another CAN id, e.g. 1 -> 121);
+otherwise the lowest id that answers. The page shows the id in use and can pin it
+(*Pin*) or return to automatic (*Automatic*). Always check the controller id shown by
+VESC Tool before writing a configuration.

@@ -18,6 +18,7 @@ jobs:
           cd Tools/deepex/vesc-maintenance
           python3 tests/test_bridge.py
           python3 tests/test_app.py
+          python3 tests/test_target.py
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -31,5 +32,5 @@ jobs:
           platforms: linux/arm64,linux/amd64
           push: true
           tags: |
-            ghcr.io/deepex/blueos-vesc-maintenance:0.1.0
+            ghcr.io/deepex/blueos-vesc-maintenance:0.1.1
             ghcr.io/deepex/blueos-vesc-maintenance:latest
